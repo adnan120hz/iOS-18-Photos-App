@@ -561,7 +561,7 @@ struct ContentView: View {
                     mediaTypeCard(name: "Live Photos", asset: manager.firstAsset { $0.mediaSubtypes.contains(.photoLive) })
                     mediaTypeCard(name: "Portrait", asset: manager.firstAsset { $0.mediaSubtypes.contains(.photoDepthEffect) })
                     mediaTypeCard(name: "Panoramas", asset: manager.firstAsset { $0.mediaSubtypes.contains(.photoPanorama) })
-                    mediaTypeCard(name: "Slo-mo", asset: manager.firstAsset { $0.mediaSubtypes.contains(.videoSlowMo) })
+                    mediaTypeCard(name: "Slo-mo", asset: manager.firstAsset { $0.mediaSubtypes.contains(.videoHighFrameRate) })
                     mediaTypeCard(name: "Screenshots", asset: manager.firstAsset { $0.mediaSubtypes.contains(.photoScreenshot) })
                 }
                 .padding(.horizontal, 16)
@@ -724,7 +724,7 @@ struct SearchView: View {
             if text.contains("live") && asset.mediaSubtypes.contains(.photoLive) { return true }
             if text.contains("portrait") && asset.mediaSubtypes.contains(.photoDepthEffect) { return true }
             if text.contains("panorama") && asset.mediaSubtypes.contains(.photoPanorama) { return true }
-            if text.contains("slo") && asset.mediaSubtypes.contains(.videoSlowMo) { return true }
+            if text.contains("slo") && asset.mediaSubtypes.contains(.videoHighFrameRate) { return true }
             if let date = asset.creationDate {
                 let formatter = DateFormatter()
                 formatter.dateStyle = .medium
