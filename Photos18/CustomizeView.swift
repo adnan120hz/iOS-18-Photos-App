@@ -8,12 +8,12 @@ struct CustomizeView: View {
 
     @State private var items: [CollectionItem] = [
         CollectionItem(name: "Recent Days", enabled: true),
+        CollectionItem(name: "Albums", enabled: true),
         CollectionItem(name: "People & Pets", enabled: true),
-        CollectionItem(name: "Pinned Collections", enabled: true),
         CollectionItem(name: "Memories", enabled: true),
         CollectionItem(name: "Trips", enabled: true),
-        CollectionItem(name: "Albums", enabled: true),
         CollectionItem(name: "Shared Albums", enabled: true),
+        CollectionItem(name: "Pinned Collections", enabled: true),
         CollectionItem(name: "Featured Photos", enabled: true),
         CollectionItem(name: "Media Types", enabled: true),
         CollectionItem(name: "Utilities", enabled: true),
@@ -34,7 +34,7 @@ struct CustomizeView: View {
                     items = items.map { CollectionItem(name: $0.name, enabled: true) }
                 }
                 .font(.system(size: 16))
-                .foregroundColor(Color(red: 0, green: 0.478, blue: 1))
+                .foregroundColor(Color.blue)
                 Spacer()
                 Button {
                     dismiss()
@@ -53,12 +53,12 @@ struct CustomizeView: View {
             // Title + subtitle
             Text("Customize & Reorder")
                 .font(.system(size: 30, weight: .bold))
-                .foregroundColor(.black)
+                .foregroundColor(Color(.label))
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
             Text("Reorder or hide collections to personalize your view.")
                 .font(.system(size: 15))
-                .foregroundColor(.gray)
+                .foregroundColor(Color(.secondaryLabel))
                 .padding(.horizontal, 20)
                 .padding(.top, 6)
                 .padding(.bottom, 10)
@@ -75,13 +75,13 @@ struct CustomizeView: View {
                             Image(systemName: item.enabled ? "checkmark.circle.fill" : "circle")
                                 .font(.system(size: 22))
                                 .foregroundColor(item.enabled
-                                    ? Color(red: 0, green: 0.478, blue: 1)
+                                    ? Color.blue
                                     : Color(.systemGray3))
                         }
                         .buttonStyle(.plain)
                         Text(item.name)
                             .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(.black)
+                            .foregroundColor(Color(.label))
                         Spacer()
                         Image(systemName: "line.3.horizontal")
                             .font(.system(size: 16))
@@ -97,6 +97,6 @@ struct CustomizeView: View {
             .listStyle(.plain)
             .environment(\.editMode, .constant(.active))
         }
-        .background(Color.white)
+        .background(Color(.systemBackground))
     }
 }

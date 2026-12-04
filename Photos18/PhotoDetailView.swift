@@ -2,15 +2,24 @@ import CoreLocation
 import Photos
 import SwiftUI
 
-/// Full-screen photo viewer, matching iOS 18 Photos:
-/// date + location top-left, Edit in the bottom toolbar (not top-right),
-/// circular gray-outline buttons, X to close (no back arrow).
+/// Full-screen photo viewer, matching iOS 18 Photos (spec V2):
+/// - Bottom toolbar order: Share | Favorite | Info | Edit | Delete.
+///   Plain white SF Symbols, NO gray circles on the toolbar.
+/// - No permanent date/location at top-left; metadata lives in the Info panel
+///   (tap Info, or swipe up). Tapping the photo toggles the chrome.
+/// - Top-right: ••• menu (Copy, Duplicate, Hide, Slideshow, Add to Album).
+///   Top-left: X (gray circle) to close.
+
 struct PhotoDetailView: View {
     let asset: PHAsset
     let manager: PhotoManager
     @Environment(\.dismiss) private var dismiss
     @State private var image: UIImage?
     @State private var isFavorite = false
+    @State private var chromeHidden = false
+    @State private var showingInfo = false
+    @State private var showingEditor = false
+    @State private var showingMenu = false
 
     var body: some View {
         ZStack {
@@ -21,51 +30,66 @@ struct PhotoDetailView: View {
                     .resizable()
                     .scaledToFit()
                     .ignoresSafeArea()
+                    .onTapGesture { chromeHidden.toggle() }
             } else {
                 ProgressView()
                     .tint(.white)
             }
 
-            VStack {
-                // Top bar: date + location (left), X + more (right)
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if let date = asset.creationDate {
-                            Text(date, style: .date)
-                                .font(.system(size: 15, weight: .semibold))
+            if !chromeHidden {
+                VStack {
+                    // Top bar: X (left) to close, ••• (right) for the menu.
+                    HStack {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .bold))
                                 .foregroundColor(.white)
-                            Text(timeString(date))
-                                .font(.system(size: 13))
-                                .foregroundColor(.white.opacity(0.85))
+                                .frame(width: 32, height: 32)
+                                .background(Color.black.opacity(0.4))
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(Color.white.opacity(0.5), lineWidth: 1))
                         }
-                        if let location = asset.location {
-                            Text(locationString(location))
-                                .font(.system(size: 13))
-                                .foregroundColor(.white.opacity(0.85))
+                        Spacer()
+                        Button {
+                            showingMenu = true
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 32, height: 32)
+                                .background(Color.black.opacity(0.4))
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(Color.white.opacity(0.5), lineWidth: 1))
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 54)
+
                     Spacer()
-                    HStack(spacing: 12) {
-                        circleButton(systemName: "ellipsis") {}
-                        circleButton(systemName: "xmark") { dismiss() }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 54)
 
-                Spacer()
-
-                // Bottom toolbar: Edit (slider icon), Share, Delete, Favorite, Info
-                HStack(spacing: 28) {
-                    toolbarButton(systemName: "slider.horizontal.3") {}
-                    toolbarButton(systemName: "square.and.arrow.up") {}
-                    toolbarButton(systemName: "trash") { dismiss() }
-                    toolbarButton(systemName: isFavorite ? "heart.fill" : "heart") {
-                        isFavorite.toggle()
+                    // Bottom toolbar: Share | Favorite | Info | Edit | Delete.
+                    // Plain white icons, no circles (per spec V2).
+                    HStack(spacing: 34) {
+                        toolbarButton(systemName: "square.and.arrow.up") {
+                            // Share sheet (placeholder: no-op).
+                        }
+                        toolbarButton(systemName: isFavorite ? "heart.fill" : "heart") {
+                            isFavorite.toggle()
+                        }
+                        toolbarButton(systemName: "info.circle") {
+                            showingInfo = true
+                        }
+                        toolbarButton(systemName: "slider.horizontal.3") {
+                            showingEditor = true
+                        }
+                        toolbarButton(systemName: "trash") {
+                            dismiss()
+                        }
                     }
-                    toolbarButton(systemName: "info.circle") {}
+                    .padding(.bottom, 34)
                 }
-                .padding(.bottom, 34)
             }
         }
         .onAppear {
@@ -73,39 +97,151 @@ struct PhotoDetailView: View {
                 DispatchQueue.main.async { self.image = loaded }
             }
         }
-    }
-
-    private func circleButton(systemName: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.white)
-                .frame(width: 34, height: 34)
-                .background(Color.black.opacity(0.35))
-                .clipShape(Circle())
-                .overlay(Circle().stroke(Color.white.opacity(0.6), lineWidth: 1))
+        .sheet(isPresented: $showingInfo) {
+            InfoPanelView(asset: asset)
+                .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showingEditor) {
+            if let image = image {
+                PhotoEditorView(image: image)
+            }
+        }
+        .confirmationDialog("Photo", isPresented: $showingMenu) {
+            Button("Copy") {}
+            Button("Duplicate") {}
+            Button("Hide") {}
+            Button("Slideshow") {}
+            Button("Add to Album") {}
+            Button("Cancel", role: .cancel) {}
         }
     }
 
     private func toolbarButton(systemName: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 20))
+                .font(.system(size: 21))
                 .foregroundColor(.white)
                 .frame(width: 44, height: 44)
-                .background(Color.black.opacity(0.35))
-                .clipShape(Circle())
-                .overlay(Circle().stroke(Color.white.opacity(0.5), lineWidth: 1))
         }
     }
+}
 
-    private func timeString(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+// MARK: - Info panel (metadata: date, location, camera)
+
+struct InfoPanelView: View {
+    let asset: PHAsset
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let date = asset.creationDate {
+                    Section("Date") {
+                        Text(date, style: .date)
+                        Text(date, style: .time)
+                    }
+                }
+                if let location = asset.location {
+                    Section("Location") {
+                        Text(locationString(location))
+                    }
+                }
+                Section("Details") {
+                    Text(asset.mediaType == .video ? "Video" : "Photo")
+                    if asset.mediaType == .video {
+                        Text("Duration: \(PhotoManager.durationString(asset.duration))")
+                    }
+                    Text("Dimensions: \(asset.pixelWidth) × \(asset.pixelHeight)")
+                }
+            }
+            .navigationTitle("Info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 
     private func locationString(_ location: CLLocation) -> String {
         String(format: "%.4f, %.4f", location.coordinate.latitude, location.coordinate.longitude)
+    }
+}
+
+// MARK: - Simple editor (Adjust: brightness/contrast; Filters: presets)
+
+struct PhotoEditorView: View {
+    let image: UIImage
+    @Environment(\.dismiss) private var dismiss
+    @State private var brightness: Double = 0
+    @State private var contrast: Double = 1
+    @State private var selectedFilter = "Original"
+
+    private let filters = ["Original", "Vivid", "Mono", "Warm", "Cool"]
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .brightness(brightness)
+                    .contrast(contrast)
+                    .saturation(selectedFilter == "Mono" ? 0 : (selectedFilter == "Vivid" ? 1.4 : 1))
+                    .frame(maxHeight: .infinity)
+                    .background(Color.black)
+
+                VStack(spacing: 16) {
+                    // Adjust sliders.
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Brightness")
+                            .font(.system(size: 14, weight: .semibold))
+                        Slider(value: $brightness, in: -0.5...0.5)
+                        Text("Contrast")
+                            .font(.system(size: 14, weight: .semibold))
+                        Slider(value: $contrast, in: 0.5...1.5)
+                    }
+                    .padding(.horizontal, 20)
+
+                    // Filter presets.
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(filters, id: \.self) { name in
+                                Button {
+                                    selectedFilter = name
+                                    if name == "Original" { brightness = 0; contrast = 1 }
+                                    if name == "Warm" { brightness = 0.05; contrast = 1.05 }
+                                    if name == "Cool" { brightness = 0.02; contrast = 1.02 }
+                                } label: {
+                                    Text(name)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(selectedFilter == name ? .white : Color(.label))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(selectedFilter == name ? Color.blue : Color(.systemGray5))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                    }
+                }
+                .padding(.vertical, 16)
+                .background(Color(.systemBackground))
+            }
+            .navigationTitle("Edit")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
     }
 }
