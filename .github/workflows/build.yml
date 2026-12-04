@@ -1,0 +1,66 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Photos18/**'
+      - 'Photos18.xcodeproj/**'
+      - '.github/workflows/build.yml'
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1)
+          echo "Using Xcode: $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project Photos18.xcodeproj \
+            -target Photos18 \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+          echo "--- DerivedData contents ---"
+          ls ~/Library/Developer/Xcode/DerivedData/ 2>/dev/null || echo "(no DerivedData)"
+          echo "--- locating Photos18.app ---"
+          APP_PATH=$(find ~/Library/Developer/Xcode/DerivedData -name 'Photos18.app' -type d 2>/dev/null | head -1)
+          if [ -z "$APP_PATH" ]; then
+            echo "find failed, trying -showBuildSettings"
+            BUILT_DIR=$(xcodebuild -project Photos18.xcodeproj -target Photos18 -configuration Release -destination 'generic/platform=iOS' -showBuildSettings 2>/dev/null | grep -m1 'BUILT_PRODUCTS_DIR' | sed 's/^.*= //')
+            echo "BUILT_PRODUCTS_DIR: $BUILT_DIR"
+            APP_PATH="$BUILT_DIR/Photos18.app"
+          fi
+          echo "APP_PATH=$APP_PATH"
+          ls -ld "$APP_PATH" || echo "APP NOT FOUND at $APP_PATH"
+          echo "APP_PATH=$APP_PATH" >> $GITHUB_ENV
+
+      - name: Verify Info.plist has photo permission
+        run: |
+          echo "App: $APP_PATH"
+          /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryUsageDescription" "$APP_PATH/Info.plist"
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
+          zip -r Photos18.ipa Payload
+          ls -lh Photos18.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Photos18
+          path: Photos18.ipa
