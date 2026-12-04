@@ -37,11 +37,13 @@ struct AssetThumbView: View {
 // .simultaneousGesture drag, .safeAreaInset sticky header, and horizontal
 // ScrollViews with no explicit height fed SwiftUI a layout feedback loop.
 // V3 removes ALL of that:
-// - ONE ScrollView > ONE LazyVStack, sections in order, each exactly once.
+// - ONE ScrollView > ONE VStack (EAGER — LazyVStack failed to render the lower
+//   sections on device: after Memories the screen went blank white. With only
+//   11 sections, eager rendering is cheap and always renders everything).
 // - NO GeometryReader, NO PreferenceKey, NO safeAreaInset, NO simultaneousGesture,
 //   NO scroll tracking, NO sticky header. The header scrolls away with the grid.
-// - Grid + header live in a ZStack with an EXPLICIT .frame(height: gridHeight),
-//   so its height is never ambiguous.
+// - Grid + header: header attached via .overlay on the grid (not a manual
+//   ZStack), so it can only ever sit on top of the grid, never float elsewhere.
 // - EVERY horizontal ScrollView has an EXPLICIT .frame(height:) matching its cards.
 // - Every tappable photo/card is a Button (not .onTapGesture).
 // - No transparent view ever covers content (nothing can eat touches).
@@ -75,14 +77,17 @@ struct ContentView: View {
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            LazyVStack(spacing: 0) {
-                // Header + grid: one fixed-height box. The header overlays the
-                // top of the grid and scrolls WITH the content (never floats).
-                ZStack(alignment: .top) {
-                    photoGrid
-                    headerBar
-                }
-                .frame(height: gridHeight)
+            // EAGER VStack (not LazyVStack): LazyVStack failed to materialise
+            // the sections below Memories on device — the screen went blank
+            // white after scrolling past Memories. VStack renders all 11
+            // sections up front; the content is small, so this is cheap.
+            VStack(spacing: 0) {
+                // Header + grid: the header is an .overlay ON the grid, so it
+                // can only ever sit on top of the grid and scrolls away WITH
+                // it. It cannot float in the middle of the screen or overlap
+                // a section, because it is attached to the grid view itself.
+                photoGrid
+                    .overlay(alignment: .top) { headerBar }
 
                 // Library access: real Photos opens it by swiping down on the
                 // grid, but a swipe gesture here fought the ScrollView, so a
@@ -467,8 +472,11 @@ struct ContentView: View {
                     openDetail(asset)
                 } label: {
                     ZStack(alignment: .bottomLeading) {
+                        // Explicit 430 height (same as the card) — never
+                        // maxHeight: .infinity, which can break measurement
+                        // inside a ScrollView and push later sections off.
                         AssetThumbView(asset: asset, manager: manager, targetSize: CGSize(width: 900, height: 900))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .frame(maxWidth: .infinity, maxHeight: 430)
                         // Title lives INSIDE this card only — never floats elsewhere.
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Oakland")
@@ -481,16 +489,17 @@ struct ContentView: View {
                         }
                         .shadow(color: .black.opacity(0.6), radius: 3, x: 0, y: 1)
                         .padding(16)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 430)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(alignment: .topTrailing) {
                         Image(systemName: "heart")
                             .font(.system(size: 17))
                             .foregroundColor(.white)
                             .shadow(color: .black.opacity(0.6), radius: 2, x: 0, y: 1)
                             .padding(14)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 430)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
                     .padding(.horizontal, 16)
                 }
                 .buttonStyle(.plain)
