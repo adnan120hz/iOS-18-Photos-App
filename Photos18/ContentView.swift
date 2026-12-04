@@ -28,27 +28,23 @@ struct AssetThumbView: View {
     }
 }
 
-// MARK: - Scroll offset tracking
-
-private struct ScrollOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
 // MARK: - Main view
 //
-// Architecture (fixes the "full bug" report):
-// - NO ZStack overlay header. The large header lives INSIDE the ScrollView content,
-//   overlaid on the top of the grid (it scrolls WITH the content, never floats in
-//   the middle, never covers the Collections).
-// - A compact sticky header appears via .safeAreaInset(edge: .top) ONLY once the
-//   user has scrolled into the Collections area (white bar, black small title).
-// - The ScrollView respects the top safe area, so no card/title ever sits under
-//   the status bar once the sticky header is up.
-// - Every tappable photo/card is a Button (not .onTapGesture), so taps are reliable.
-// - Transparent tracking views get .allowsHitTesting(false) so they never eat touches.
+// V3 architecture — deliberately simple and robust.
+// The V2 build was still broken on device (duplicated sections, floating header,
+// "Oakland" over the wrong card, blank white screen). Root cause: too many fragile
+// mechanisms interacting — GeometryReader + PreferenceKey scroll tracking,
+// .simultaneousGesture drag, .safeAreaInset sticky header, and horizontal
+// ScrollViews with no explicit height fed SwiftUI a layout feedback loop.
+// V3 removes ALL of that:
+// - ONE ScrollView > ONE LazyVStack, sections in order, each exactly once.
+// - NO GeometryReader, NO PreferenceKey, NO safeAreaInset, NO simultaneousGesture,
+//   NO scroll tracking, NO sticky header. The header scrolls away with the grid.
+// - Grid + header live in a ZStack with an EXPLICIT .frame(height: gridHeight),
+//   so its height is never ambiguous.
+// - EVERY horizontal ScrollView has an EXPLICIT .frame(height:) matching its cards.
+// - Every tappable photo/card is a Button (not .onTapGesture).
+// - No transparent view ever covers content (nothing can eat touches).
 
 struct ContentView: View {
     @StateObject private var manager = PhotoManager()
@@ -57,15 +53,19 @@ struct ContentView: View {
     @State private var showingCustomize = false
     @State private var showingSearch = false
     @State private var showingLibrary = false
+    @State private var showingDays = false
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
-    @State private var headerOverWhite = false
-    @State private var scrollMinY: CGFloat = 0
-    @State private var dragStartMinY: CGFloat? = nil
 
     private let gridSpacing: CGFloat = 2
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: gridSpacing), count: 5)
+    }
+    private var cellSize: CGFloat {
+        (UIScreen.main.bounds.width - gridSpacing * 4) / 5
+    }
+    private var gridHeight: CGFloat {
+        cellSize * 6 + gridSpacing * 5
     }
 
     private func openDetail(_ asset: PHAsset) {
@@ -73,51 +73,39 @@ struct ContentView: View {
         showingDetail = true
     }
 
-    private var gridHeight: CGFloat {
-        let cell = (UIScreen.main.bounds.width - gridSpacing * 4) / 5
-        return cell * 6 + gridSpacing * 5
-    }
-
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 0) {
-                // Scroll-offset anchor (top of content) — must not eat touches.
-                GeometryReader { proxy in
-                    Color.clear.preference(
-                        key: ScrollOffsetKey.self,
-                        value: proxy.frame(in: .named("photosScroll")).minY
-                    )
-                }
-                .frame(height: 0)
-                .allowsHitTesting(false)
-
-                // ---- Header + grid: header overlays the top of the grid and
-                // scrolls WITH the content (never a fixed overlay). ----
+            LazyVStack(spacing: 0) {
+                // Header + grid: one fixed-height box. The header overlays the
+                // top of the grid and scrolls WITH the content (never floats).
                 ZStack(alignment: .top) {
                     photoGrid
-                    headerOverlay
+                    headerBar
                 }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 30)
-                        .onChanged { _ in
-                            if dragStartMinY == nil {
-                                dragStartMinY = scrollMinY
-                            }
-                        }
-                        .onEnded { value in
-                            // Swipe DOWN on the grid while at the very top
-                            // = open the full Library (like real Photos).
-                            // The drag must START at the top, so a long scroll
-                            // back to the top does not accidentally open it.
-                            let startedAtTop = (dragStartMinY ?? -999) > -20
-                            dragStartMinY = nil
-                            if startedAtTop && value.translation.height > 90 && abs(value.translation.width) < 80 {
-                                showingLibrary = true
-                            }
-                        }
-                )
+                .frame(height: gridHeight)
 
-                // ---- Collections (system background) ----
+                // Library access: real Photos opens it by swiping down on the
+                // grid, but a swipe gesture here fought the ScrollView, so a
+                // plain button opens it instead (safe, always works).
+                Button {
+                    showingLibrary = true
+                } label: {
+                    HStack {
+                        Text("View All Photos")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.blue)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.blue)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.plain)
+                .background(Color(.systemBackground))
+
+                // Collections (system background), each section exactly once.
                 // Default order per iOS 18 (How-To Geek): Recent Days, Albums,
                 // People & Pets, Memories, Trips, Shared Albums, Pinned Collections,
                 // Featured Photos, Media Types, Utilities, Wallpaper Suggestions.
@@ -141,25 +129,15 @@ struct ContentView: View {
                 .background(Color(.systemBackground))
             }
         }
-        .coordinateSpace(name: "photosScroll")
-        .onPreferenceChange(ScrollOffsetKey.self) { minY in
-            scrollMinY = minY
-            // Once the grid has scrolled past, the header sits over the white
-            // collections area -> show the sticky compact header.
-            headerOverWhite = minY < -(gridHeight - 110)
-        }
-        .safeAreaInset(edge: .top) {
-            if headerOverWhite {
-                compactHeader
-            }
-        }
         .background(Color(.systemBackground))
-        .animation(.easeInOut(duration: 0.2), value: headerOverWhite)
         .sheet(isPresented: $showingCustomize) {
             CustomizeView()
         }
         .sheet(isPresented: $showingSearch) {
             SearchView(manager: manager)
+        }
+        .sheet(isPresented: $showingDays) {
+            DaysView(manager: manager)
         }
         .fullScreenCover(isPresented: $showingDetail) {
             if let asset = selectedAsset {
@@ -171,9 +149,9 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Large header (over the grid, scrolls with content)
+    // MARK: - Header bar (over the grid, scrolls with content)
 
-    private var headerOverlay: some View {
+    private var headerBar: some View {
         HStack(alignment: .top) {
             // Title text must NOT eat touches — taps pass through to the grid.
             VStack(alignment: .leading, spacing: 2) {
@@ -225,55 +203,15 @@ struct ContentView: View {
             .padding(.top, 6)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 54)
+        .padding(.top, 8)
     }
 
-    // MARK: - Compact sticky header (white bar, shown once scrolled into Collections)
-
-    private var compactHeader: some View {
-        HStack {
-            Text("Photos")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(Color(.label))
-            Spacer()
-            HStack(spacing: 8) {
-                Button(selecting ? "Done" : "Select") {
-                    selecting.toggle()
-                    if !selecting { selectedIDs.removeAll() }
-                }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(Color.blue)
-                Button {
-                    showingSearch = true
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 30, height: 30)
-                        .background(Color.blue)
-                        .clipShape(Circle())
-                }
-                Circle()
-                    .fill(Color(.systemGray3))
-                    .frame(width: 30, height: 30)
-                    .overlay(
-                        Image(systemName: "person.fill")
-                            .font(.system(size: 13))
-                            .foregroundColor(.white)
-                    )
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(.systemBackground))
-    }
-
-    // MARK: - Photo grid
+    // MARK: - Photo grid (fixed height = gridHeight)
 
     private var photoGrid: some View {
         Group {
             if manager.assets.isEmpty {
-                // Empty state (access denied / no photos) — never crash.
+                // Empty state (access denied / no photos) — never blank, never crash.
                 ZStack {
                     Color(.systemGray6)
                     VStack(spacing: 8) {
@@ -289,20 +227,20 @@ struct ContentView: View {
                             .padding(.horizontal, 32)
                     }
                 }
-                .frame(height: 320)
+                .frame(height: gridHeight)
             } else {
                 LazyVGrid(columns: columns, spacing: gridSpacing) {
                     ForEach(manager.assets.prefix(30), id: \.localIdentifier) { asset in
                         gridCell(asset)
                     }
                 }
+                .frame(height: gridHeight)
             }
         }
     }
 
     private func gridCell(_ asset: PHAsset) -> some View {
-        let cell = (UIScreen.main.bounds.width - gridSpacing * 4) / 5
-        return Button {
+        Button {
             if selecting {
                 if selectedIDs.contains(asset.localIdentifier) {
                     selectedIDs.remove(asset.localIdentifier)
@@ -315,7 +253,7 @@ struct ContentView: View {
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 AssetThumbView(asset: asset, manager: manager, targetSize: CGSize(width: 220, height: 220))
-                    .frame(width: cell, height: cell)
+                    .frame(width: cellSize, height: cellSize)
                 if asset.mediaType == .video {
                     Text(PhotoManager.durationString(asset.duration))
                         .font(.system(size: 11, weight: .semibold))
@@ -355,11 +293,31 @@ struct ContentView: View {
         .padding(.horizontal, 16)
     }
 
-    // MARK: - Recent Days
+    // Section header as a Button (same look) — used where tapping the header
+    // opens a view, e.g. "Recent Days" opens the Days sheet (ref6).
+
+    private func sectionHeaderButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 0) {
+                Text(title)
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundColor(Color(.label))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(Color(.label))
+                    .padding(.leading, 2)
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Recent Days (cards 112 tall)
 
     private var recentDaysSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("Recent Days")
+            sectionHeaderButton("Recent Days") { showingDays = true }
             if manager.days.isEmpty {
                 emptyRowText
             } else {
@@ -381,6 +339,7 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 16)
                 }
+                .frame(height: 112)
             }
         }
     }
@@ -403,7 +362,7 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Albums
+    // MARK: - Albums (cards 130 tall)
 
     private var albumsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -425,6 +384,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .frame(height: 130)
         }
     }
 
@@ -455,7 +415,7 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - People & Pets
+    // MARK: - People & Pets (tallest card 140)
 
     private var peoplePetsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -493,10 +453,11 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .frame(height: 140)
         }
     }
 
-    // MARK: - Memories
+    // MARK: - Memories (single card, 430 tall — NOT a horizontal ScrollView)
 
     private var memoriesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -507,7 +468,8 @@ struct ContentView: View {
                 } label: {
                     ZStack(alignment: .bottomLeading) {
                         AssetThumbView(asset: asset, manager: manager, targetSize: CGSize(width: 900, height: 900))
-                            .frame(height: 430)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        // Title lives INSIDE this card only — never floats elsewhere.
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Oakland")
                                 .font(.system(size: 28, weight: .bold))
@@ -538,7 +500,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Trips
+    // MARK: - Trips (cards 120 tall)
 
     private var tripsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -566,10 +528,11 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .frame(height: 120)
         }
     }
 
-    // MARK: - Shared Albums
+    // MARK: - Shared Albums (cards 130 tall)
 
     private var sharedAlbumsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -588,10 +551,12 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .frame(height: 130)
         }
     }
 
     // MARK: - Pinned Collections (default 5: Favorites, Recently Saved, Map, Videos, Screenshots)
+    // Cards: image 112 + spacing 6 + label ~15 = 133 -> ScrollView height 134.
 
     private var pinnedCollectionsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -610,6 +575,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .frame(height: 134)
         }
     }
 
@@ -656,7 +622,7 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Featured Photos
+    // MARK: - Featured Photos (cards 220 tall)
 
     private var featuredPhotosSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -677,10 +643,11 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .frame(height: 220)
         }
     }
 
-    // MARK: - Media Types (horizontal card row)
+    // MARK: - Media Types (horizontal card row; cards 112 + label = 134)
 
     private var mediaTypesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -702,6 +669,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .frame(height: 134)
         }
     }
 
@@ -728,6 +696,7 @@ struct ContentView: View {
     }
 
     // MARK: - Utilities (horizontal card row — NOT a vertical list, per real Photos)
+    // Cards: image 112 + spacing 6 + label ~15 = 133 -> ScrollView height 134.
 
     private var utilitiesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -750,6 +719,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .frame(height: 134)
         }
     }
 
@@ -781,7 +751,7 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Wallpaper Suggestions
+    // MARK: - Wallpaper Suggestions (cards 210 tall)
 
     private var wallpaperSuggestionsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -809,6 +779,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .frame(height: 210)
         }
     }
 
@@ -855,10 +826,22 @@ struct MapCardView: View {
     }
 }
 
-// MARK: - Full Library view (swipe down from the grid)
+// MARK: - Full Library view
 //
-// Floating bottom toolbar ONLY exists here (not on the main view):
-// [Sort & Filter | Years Months All | X]. X returns to the middle position.
+// Per user refs (ref1 middle, ref5, ref7):
+// - Header overlays the grid: big white "Library" + DATE RANGE subtitle
+//   ("Jul 8, 2024" / "Jul 8–9, 2024"), Select gray pill, blue Search circle,
+//   round avatar. Header only shows in All mode (Years/Months show just cards,
+//   like ref1 right).
+// - Floating bottom toolbar ONLY exists here: [Sort & Filter menu |
+//   Years Months All segmented | X]. The sort/filter menu actually works
+//   (Sort by Recently Added / Date Captured; Filter All / Photos / Videos /
+//   Screenshots) — ref7.
+// - Years mode: full-width cards with the year top-left (ref1 right); Months
+//   mode: same by month. Tapping a card filters the All grid to that period
+//   (chip above the toolbar clears it).
+// (The swipe-down gesture that opened it was removed in V3; the view is kept
+// and will be re-wired to a button once the main layout is proven stable.)
 
 struct LibraryView: View {
     @ObservedObject var manager: PhotoManager
@@ -866,6 +849,12 @@ struct LibraryView: View {
     @State private var mode: LibraryMode = .all
     @State private var selectedAsset: PHAsset?
     @State private var showingDetail = false
+    @State private var showingSearch = false
+    @State private var selecting = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var sortOrder: SortOrder = .recentlyAdded
+    @State private var filter: LibraryFilter = .all
+    @State private var periodKey: String? = nil
 
     private enum LibraryMode: String, CaseIterable {
         case years = "Years"
@@ -873,96 +862,399 @@ struct LibraryView: View {
         case all = "All"
     }
 
+    private enum SortOrder: Hashable {
+        case recentlyAdded
+        case dateCaptured
+    }
+
+    private enum LibraryFilter: Hashable {
+        case all
+        case photos
+        case videos
+        case screenshots
+    }
+
     private let gridSpacing: CGFloat = 2
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: gridSpacing), count: 5)
+    }
+    private var cellSize: CGFloat {
+        (UIScreen.main.bounds.width - gridSpacing * 4) / 5
+    }
+
+    // Switching modes via the segmented control clears the period filter.
+    private var modeBinding: Binding<LibraryMode> {
+        Binding(get: { mode }, set: { newMode in mode = newMode; periodKey = nil })
+    }
+
+    // "Jul 8, 2024" for one day, "Jul 8–9, 2024" for a same-month range,
+    // "Jul 8 – Aug 9, 2024" same year, full range otherwise (ref5, ref7).
+    private func libraryDateRange() -> String {
+        let dates = manager.assets.compactMap { $0.creationDate }
+        guard let newest = dates.max(), let oldest = dates.min() else { return "" }
+        let calendar = Calendar.current
+        let formatter = DateFormatter()
+        if calendar.isDate(oldest, inSameDayAs: newest) {
+            formatter.dateFormat = "MMM d, yyyy"
+            return formatter.string(from: newest)
+        }
+        let oldYear = calendar.component(.year, from: oldest)
+        let newYear = calendar.component(.year, from: newest)
+        if oldYear == newYear {
+            if calendar.component(.month, from: oldest) == calendar.component(.month, from: newest) {
+                formatter.dateFormat = "MMM d"
+                let start = formatter.string(from: oldest)
+                let endDay = calendar.component(.day, from: newest)
+                return "\(start)–\(endDay), \(newYear)"
+            }
+            formatter.dateFormat = "MMM d"
+            return "\(formatter.string(from: oldest)) – \(formatter.string(from: newest)), \(newYear)"
+        }
+        formatter.dateFormat = "MMM d, yyyy"
+        return "\(formatter.string(from: oldest)) – \(formatter.string(from: newest))"
+    }
+
+    private var yearGroups: [(year: Int, assets: [PHAsset])] {
+        var buckets: [Int: [PHAsset]] = [:]
+        for asset in manager.assets {
+            if let date = asset.creationDate {
+                buckets[Calendar.current.component(.year, from: date), default: []].append(asset)
+            }
+        }
+        return buckets.keys.sorted(by: >).map { (year: $0, assets: buckets[$0] ?? []) }
+    }
+
+    private var monthGroups: [(key: String, label: String, assets: [PHAsset])] {
+        var buckets: [String: [PHAsset]] = [:]
+        var labels: [String: String] = [:]
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMMM yyyy"
+        for asset in manager.assets {
+            guard let date = asset.creationDate else { continue }
+            let cal = Calendar.current
+            let key = String(format: "%04d-%02d", cal.component(.year, from: date), cal.component(.month, from: date))
+            buckets[key, default: []].append(asset)
+            labels[key] = formatter.string(from: date)
+        }
+        return buckets.keys.sorted(by: >).map { (key: $0, label: labels[$0] ?? $0, assets: buckets[$0] ?? []) }
+    }
+
+    private var periodLabel: String {
+        guard let key = periodKey else { return "" }
+        if key.count == 4 { return key }
+        let parts = key.split(separator: "-")
+        guard parts.count == 2, let year = Int(parts[0]), let month = Int(parts[1]) else { return key }
+        var components = DateComponents()
+        components.year = year
+        components.month = month
+        components.day = 1
+        if let date = Calendar.current.date(from: components) {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MMMM yyyy"
+            return formatter.string(from: date)
+        }
+        return key
+    }
+
+    private var displayedAssets: [PHAsset] {
+        var list = manager.assets
+        if let key = periodKey {
+            list = list.filter { asset in
+                guard let date = asset.creationDate else { return false }
+                let cal = Calendar.current
+                if key.count == 4 {
+                    guard let year = Int(key) else { return false }
+                    return cal.component(.year, from: date) == year
+                }
+                let parts = key.split(separator: "-")
+                guard parts.count == 2, let year = Int(parts[0]), let month = Int(parts[1]) else { return false }
+                return cal.component(.year, from: date) == year && cal.component(.month, from: date) == month
+            }
+        }
+        switch filter {
+        case .photos:
+            list = list.filter { $0.mediaType == .image }
+        case .videos:
+            list = list.filter { $0.mediaType == .video }
+        case .screenshots:
+            list = list.filter { $0.mediaSubtypes.contains(.photoScreenshot) }
+        case .all:
+            break
+        }
+        switch sortOrder {
+        case .recentlyAdded:
+            return list.sorted { ($0.creationDate ?? Date.distantPast) > ($1.creationDate ?? Date.distantPast) }
+        case .dateCaptured:
+            return list.sorted { ($0.creationDate ?? Date.distantPast) < ($1.creationDate ?? Date.distantPast) }
+        }
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    // Pinned "Library" header (top-left), like real Photos.
-                    Text("Library")
-                        .font(.system(size: 34, weight: .bold))
-                        .foregroundColor(Color(.label))
-                        .padding(.horizontal, 16)
-                        .padding(.top, 54)
-                        .padding(.bottom, 8)
-
-                    LazyVGrid(columns: columns, spacing: gridSpacing) {
-                        ForEach(manager.assets, id: \.localIdentifier) { asset in
-                            Button {
-                                selectedAsset = asset
-                                showingDetail = true
-                            } label: {
-                                ZStack(alignment: .bottomTrailing) {
-                                    AssetThumbView(asset: asset, manager: manager, targetSize: CGSize(width: 220, height: 220))
-                                        .frame(width: (UIScreen.main.bounds.width - gridSpacing * 4) / 5, height: (UIScreen.main.bounds.width - gridSpacing * 4) / 5)
-                                    if asset.mediaType == .video {
-                                        Text(PhotoManager.durationString(asset.duration))
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundColor(.white)
-                                            .shadow(color: .black.opacity(0.6), radius: 2, x: 0, y: 1)
-                                            .padding(4)
+                if mode == .all {
+                    ZStack(alignment: .top) {
+                        LazyVGrid(columns: columns, spacing: gridSpacing) {
+                            ForEach(displayedAssets, id: \.localIdentifier) { asset in
+                                Button {
+                                    if selecting {
+                                        if selectedIDs.contains(asset.localIdentifier) {
+                                            selectedIDs.remove(asset.localIdentifier)
+                                        } else {
+                                            selectedIDs.insert(asset.localIdentifier)
+                                        }
+                                    } else {
+                                        selectedAsset = asset
+                                        showingDetail = true
+                                    }
+                                } label: {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        AssetThumbView(asset: asset, manager: manager, targetSize: CGSize(width: 220, height: 220))
+                                            .frame(width: cellSize, height: cellSize)
+                                        if asset.mediaType == .video {
+                                            Text(PhotoManager.durationString(asset.duration))
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundColor(.white)
+                                                .shadow(color: .black.opacity(0.6), radius: 2, x: 0, y: 1)
+                                                .padding(4)
+                                        }
+                                        if selecting && selectedIDs.contains(asset.localIdentifier) {
+                                            ZStack {
+                                                Color.black.opacity(0.25)
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 22))
+                                                    .foregroundColor(.white)
+                                            }
+                                        }
                                     }
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .padding(.bottom, 110)
+                        libraryHeader
                     }
-                    .padding(.bottom, 110)
+                } else if mode == .years {
+                    yearCards
+                } else {
+                    monthCards
                 }
             }
             .background(Color(.systemBackground))
 
-            // Floating bottom toolbar.
-            HStack(spacing: 0) {
-                Button {
-                    // Sort & Filter menu (placeholder: no-op).
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 17, weight: .semibold))
+            // Bottom stack: active-period chip (if any) + floating toolbar.
+            VStack(spacing: 10) {
+                if periodKey != nil {
+                    Button {
+                        periodKey = nil
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(periodLabel)
+                                .font(.system(size: 14, weight: .semibold))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                        }
                         .foregroundColor(Color(.label))
-                        .frame(width: 44, height: 44)
-                        .background(Color(.systemGray5))
-                        .clipShape(Circle())
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(
+                            Capsule()
+                                .fill(Color(.systemBackground))
+                                .shadow(color: .black.opacity(0.15), radius: 8, x: 0, y: 2)
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
-                Spacer()
-                Picker("", selection: $mode) {
-                    ForEach(LibraryMode.allCases, id: \.self) { m in
-                        Text(m.rawValue).tag(m)
+
+                // Floating bottom toolbar.
+                HStack(spacing: 0) {
+                    Menu {
+                        Picker("Sort by", selection: $sortOrder) {
+                            Text("Recently Added").tag(SortOrder.recentlyAdded)
+                            Text("Date Captured").tag(SortOrder.dateCaptured)
+                        }
+                        Picker("Filter", selection: $filter) {
+                            Text("All Items").tag(LibraryFilter.all)
+                            Text("Photos").tag(LibraryFilter.photos)
+                            Text("Videos").tag(LibraryFilter.videos)
+                            Text("Screenshots").tag(LibraryFilter.screenshots)
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(Color(.label))
+                            .frame(width: 44, height: 44)
+                            .background(Color(.systemGray5))
+                            .clipShape(Circle())
+                    }
+                    Spacer()
+                    Picker("", selection: modeBinding) {
+                        ForEach(LibraryMode.allCases, id: \.self) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 180)
+                    Spacer()
+                    Button {
+                        isPresented = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(Color(.label))
+                            .frame(width: 36, height: 36)
+                            .background(Color(.systemGray5))
+                            .clipShape(Circle())
                     }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 180)
-                Spacer()
-                Button {
-                    isPresented = false
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(Color(.label))
-                        .frame(width: 36, height: 36)
-                        .background(Color(.systemGray5))
-                        .clipShape(Circle())
-                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .background(
+                    Capsule()
+                        .fill(Color(.systemBackground))
+                        .shadow(color: .black.opacity(0.15), radius: 8, x: 0, y: 2)
+                )
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(
-                Capsule()
-                    .fill(Color(.systemBackground))
-                    .shadow(color: .black.opacity(0.15), radius: 8, x: 0, y: 2)
-            )
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
+        }
+        .sheet(isPresented: $showingSearch) {
+            SearchView(manager: manager)
         }
         .fullScreenCover(isPresented: $showingDetail) {
             if let asset = selectedAsset {
                 PhotoDetailView(asset: asset, manager: manager)
             }
         }
+    }
+
+    // MARK: - Library header (All mode only: white title over the grid, ref1/ref5/ref7)
+
+    private var libraryHeader: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Library")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundColor(.white)
+                Text(libraryDateRange())
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+            }
+            .allowsHitTesting(false)
+            Spacer()
+            HStack(spacing: 8) {
+                Button(selecting ? "Done" : "Select") {
+                    selecting.toggle()
+                    if !selecting { selectedIDs.removeAll() }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.black.opacity(0.45))
+                .clipShape(Capsule())
+
+                Button {
+                    showingSearch = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 32, height: 32)
+                        .background(Color.blue)
+                        .clipShape(Circle())
+                }
+
+                Button {
+                    // Avatar = iCloud sync status (placeholder action).
+                } label: {
+                    Circle()
+                        .fill(Color(.systemGray3))
+                        .frame(width: 32, height: 32)
+                        .overlay(
+                            Image(systemName: "person.fill")
+                                .font(.system(size: 14))
+                                .foregroundColor(.white)
+                        )
+                }
+            }
+            .padding(.top, 6)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    // MARK: - Years / Months cards (ref1 right)
+
+    private var yearCards: some View {
+        VStack(spacing: 12) {
+            ForEach(yearGroups, id: \.year) { group in
+                Button {
+                    periodKey = "\(group.year)"
+                    mode = .all
+                } label: {
+                    ZStack(alignment: .topLeading) {
+                        if let first = group.assets.first {
+                            AssetThumbView(asset: first, manager: manager, targetSize: CGSize(width: 900, height: 700))
+                                .frame(height: 300)
+                        } else {
+                            Color(.systemGray5).frame(height: 300)
+                        }
+                        Text("\(group.year)")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundColor(.white)
+                            .shadow(color: .black.opacity(0.6), radius: 3, x: 0, y: 1)
+                            .padding(16)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+            }
+            if yearGroups.isEmpty { emptyLibraryText }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 110)
+    }
+
+    private var monthCards: some View {
+        VStack(spacing: 12) {
+            ForEach(monthGroups, id: \.key) { group in
+                Button {
+                    periodKey = group.key
+                    mode = .all
+                } label: {
+                    ZStack(alignment: .topLeading) {
+                        if let first = group.assets.first {
+                            AssetThumbView(asset: first, manager: manager, targetSize: CGSize(width: 900, height: 600))
+                                .frame(height: 220)
+                        } else {
+                            Color(.systemGray5).frame(height: 220)
+                        }
+                        Text(group.label)
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundColor(.white)
+                            .shadow(color: .black.opacity(0.6), radius: 3, x: 0, y: 1)
+                            .padding(16)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+            }
+            if monthGroups.isEmpty { emptyLibraryText }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 110)
+    }
+
+    private var emptyLibraryText: some View {
+        Text("No photos yet")
+            .font(.system(size: 14))
+            .foregroundColor(.gray)
+            .padding(.top, 32)
     }
 }
 
@@ -972,6 +1264,8 @@ struct SearchView: View {
     @ObservedObject var manager: PhotoManager
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var selectedAsset: PHAsset?
+    @State private var showingDetail = false
 
     private let suggestions = ["Photos", "Videos", "Screenshots", "Selfies", "Favorites", "Live Photos", "Portrait", "Panoramas", "Slo-mo"]
 
@@ -1010,13 +1304,20 @@ struct SearchView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
                                 ForEach(manager.assets.prefix(6), id: \.localIdentifier) { asset in
-                                    AssetThumbView(asset: asset, manager: manager, targetSize: CGSize(width: 160, height: 160))
-                                        .frame(width: 72, height: 72)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    Button {
+                                        selectedAsset = asset
+                                        showingDetail = true
+                                    } label: {
+                                        AssetThumbView(asset: asset, manager: manager, targetSize: CGSize(width: 160, height: 160))
+                                            .frame(width: 72, height: 72)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             .padding(.horizontal, 16)
                         }
+                        .frame(height: 72)
                     }
 
                     // Suggestion chips above the results.
@@ -1043,11 +1344,18 @@ struct SearchView: View {
                         }
                         .padding(.horizontal, 16)
                     }
+                    .frame(height: 36)
 
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 5), spacing: 2) {
                         ForEach(filtered, id: \.localIdentifier) { asset in
-                            AssetThumbView(asset: asset, manager: manager, targetSize: CGSize(width: 220, height: 220))
-                                .aspectRatio(1, contentMode: .fit)
+                            Button {
+                                selectedAsset = asset
+                                showingDetail = true
+                            } label: {
+                                AssetThumbView(asset: asset, manager: manager, targetSize: CGSize(width: 220, height: 220))
+                                    .aspectRatio(1, contentMode: .fit)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -1060,6 +1368,91 @@ struct SearchView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+        .fullScreenCover(isPresented: $showingDetail) {
+            if let asset = selectedAsset {
+                PhotoDetailView(asset: asset, manager: manager)
+            }
+        }
+    }
+}
+
+// MARK: - Days sheet (ref6 middle)
+//
+// Opened by tapping the "Recent Days" section header. 3-column grid of day
+// cards with full date labels, "Days" title + blue X close button.
+
+struct DaysView: View {
+    @ObservedObject var manager: PhotoManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedAsset: PHAsset?
+    @State private var showingDetail = false
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Days")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(Color(.label))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.leading, 30)
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(Color.blue)
+                        .frame(width: 30, height: 30)
+                        .background(Color(.systemGray5))
+                        .clipShape(Circle())
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            ScrollView {
+                if manager.days.isEmpty {
+                    Text("No photos yet")
+                        .font(.system(size: 14))
+                        .foregroundColor(.gray)
+                        .padding(.top, 32)
+                } else {
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(manager.days) { day in
+                            if let first = day.assets.first {
+                                Button {
+                                    selectedAsset = first
+                                    showingDetail = true
+                                } label: {
+                                    ZStack(alignment: .bottomLeading) {
+                                        AssetThumbView(asset: first, manager: manager, targetSize: CGSize(width: 260, height: 260))
+                                            .aspectRatio(1, contentMode: .fit)
+                                        Text(day.fullLabel)
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .shadow(color: .black.opacity(0.7), radius: 2, x: 0, y: 1)
+                                            .padding(8)
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 32)
+                }
+            }
+        }
+        .background(Color(.systemBackground))
+        .fullScreenCover(isPresented: $showingDetail) {
+            if let asset = selectedAsset {
+                PhotoDetailView(asset: asset, manager: manager)
             }
         }
     }

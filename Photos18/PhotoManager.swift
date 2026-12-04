@@ -103,6 +103,18 @@ final class PhotoManager: ObservableObject {
             formatter.dateFormat = "MMM d"
             return formatter.string(from: date)
         }
+
+        // Full date for the Days sheet (ref6): "Aug 5" this year, "Aug 5, 2024" otherwise.
+        var fullLabel: String {
+            let calendar = Calendar.current
+            let formatter = DateFormatter()
+            if calendar.component(.year, from: date) == calendar.component(.year, from: Date()) {
+                formatter.dateFormat = "MMM d"
+            } else {
+                formatter.dateFormat = "MMM d, yyyy"
+            }
+            return formatter.string(from: date)
+        }
     }
 
     var days: [DayGroup] {

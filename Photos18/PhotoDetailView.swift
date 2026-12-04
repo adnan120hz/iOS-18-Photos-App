@@ -65,7 +65,10 @@ struct PhotoDetailView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 54)
+                    // 8pt: the safe area already clears the status bar; 54
+                    // double-counted it and pushed X halfway down (same bug
+                    // as the old main header).
+                    .padding(.top, 8)
 
                     Spacer()
 
@@ -88,7 +91,9 @@ struct PhotoDetailView: View {
                             dismiss()
                         }
                     }
-                    .padding(.bottom, 34)
+                    // 8pt: the safe area already clears the home indicator;
+                    // 34 double-counted it and floated the toolbar too high.
+                    .padding(.bottom, 8)
                 }
             }
         }
@@ -131,6 +136,7 @@ struct PhotoDetailView: View {
 struct InfoPanelView: View {
     let asset: PHAsset
     @Environment(\.dismiss) private var dismiss
+    @State private var placeName: String?
 
     var body: some View {
         NavigationStack {
@@ -143,7 +149,8 @@ struct InfoPanelView: View {
                 }
                 if let location = asset.location {
                     Section("Location") {
-                        Text(locationString(location))
+                        Text(placeName ?? locationString(location))
+                            .onAppear { reverseGeocode(location) }
                     }
                 }
                 Section("Details") {
@@ -166,6 +173,19 @@ struct InfoPanelView: View {
 
     private func locationString(_ location: CLLocation) -> String {
         String(format: "%.4f, %.4f", location.coordinate.latitude, location.coordinate.longitude)
+    }
+
+    // Show a place name (e.g. "San Francisco, California") instead of raw
+    // coordinates. Falls back to coordinates when geocoding fails/offline.
+    private func reverseGeocode(_ location: CLLocation) {
+        CLGeocoder().reverseGeocodeLocation(location) { placemarks, _ in
+            guard let placemark = placemarks?.first else { return }
+            let parts = [placemark.locality, placemark.administrativeArea].compactMap { $0 }
+            let name = parts.joined(separator: ", ")
+            if !name.isEmpty {
+                DispatchQueue.main.async { self.placeName = name }
+            }
+        }
     }
 }
 
