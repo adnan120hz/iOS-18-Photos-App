@@ -561,7 +561,7 @@ struct ContentView: View {
                     mediaTypeCard(name: "Live Photos", asset: manager.firstAsset { $0.mediaSubtypes.contains(.photoLive) })
                     mediaTypeCard(name: "Portrait", asset: manager.firstAsset { $0.mediaSubtypes.contains(.photoDepthEffect) })
                     mediaTypeCard(name: "Panoramas", asset: manager.firstAsset { $0.mediaSubtypes.contains(.photoPanorama) })
-                    mediaTypeCard(name: "Slo-mo", asset: manager.firstAsset { $0.mediaSubtypes.contains(.videoSlowMotion) })
+                    mediaTypeCard(name: "Slo-mo", asset: manager.firstAsset { $0.mediaSubtypes.contains(.videoSlowMo) })
                     mediaTypeCard(name: "Screenshots", asset: manager.firstAsset { $0.mediaSubtypes.contains(.photoScreenshot) })
                 }
                 .padding(.horizontal, 16)
@@ -607,32 +607,34 @@ struct ContentView: View {
     }
 
     private func utilityRow(icon: String, name: String, locked: Bool = false, count: Int? = nil) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 16))
-                .foregroundColor(.gray)
-                .frame(width: 24)
-            Text(name)
-                .font(.system(size: 16))
-                .foregroundColor(.black)
-            Spacer()
-            if locked {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 12))
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 16))
+                    .foregroundColor(.gray)
+                    .frame(width: 24)
+                Text(name)
+                    .font(.system(size: 16))
+                    .foregroundColor(.black)
+                Spacer()
+                if locked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(.gray)
+                }
+                if let count = count {
+                    Text("\(count)")
+                        .font(.system(size: 15))
+                        .foregroundColor(.gray)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.gray)
             }
-            if let count = count {
-                Text("\(count)")
-                    .font(.system(size: 15))
-                    .foregroundColor(.gray)
-            }
-            Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.gray)
+            .padding(.vertical, 10)
+            .padding(.horizontal, 4)
+            Divider().padding(.leading, 40)
         }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 4)
-        Divider().padding(.leading, 40)
     }
 
     // MARK: - Wallpaper Suggestions
@@ -722,7 +724,7 @@ struct SearchView: View {
             if text.contains("live") && asset.mediaSubtypes.contains(.photoLive) { return true }
             if text.contains("portrait") && asset.mediaSubtypes.contains(.photoDepthEffect) { return true }
             if text.contains("panorama") && asset.mediaSubtypes.contains(.photoPanorama) { return true }
-            if text.contains("slo") && asset.mediaSubtypes.contains(.videoSlowMotion) { return true }
+            if text.contains("slo") && asset.mediaSubtypes.contains(.videoSlowMo) { return true }
             if let date = asset.creationDate {
                 let formatter = DateFormatter()
                 formatter.dateStyle = .medium

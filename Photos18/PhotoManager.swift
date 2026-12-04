@@ -50,7 +50,7 @@ final class PhotoManager: ObservableObject {
         albums = found
 
         let sharedResult = PHAssetCollection.fetchAssetCollections(
-            with: .album, subtype: .albumShared, options: nil)
+            with: .album, subtype: .albumCloudShared, options: nil)
         var shared: [PHAssetCollection] = []
         sharedResult.enumerateObjects { collection, _, _ in
             shared.append(collection)
